@@ -26,7 +26,6 @@ internal const val USER_CLASS = "Lcom/instagram/user/model/User;"
 internal const val MEDIA_CLASS = "Lcom/instagram/feed/media/Media;"
 internal const val REEL_RESPONSE_ITEM_CLASS = "Lcom/instagram/model/reels/ReelResponseItem;"
 internal const val IMAGE_URL_CLASS = "Lcom/instagram/common/typedurl/ImageUrl;"
-internal const val FRIENDSHIP_STATUS_CLASS = "Lcom/instagram/api/schemas/RelationshipInfoDict;"
 
 /**
  * Home feed response parser, which names the home feed item type.
@@ -85,6 +84,22 @@ internal object PopulateStoryTrayFingerprint : Fingerprint(
     ),
     filters = listOf(string("ReelStore.maybeAddNewTrayReelResponseItemIntfs")),
     custom = { method, _ -> method.parameterTypes.take(4).contains(USER_CLASS) },
+)
+
+/**
+ * Handles a story tray response and queues remaining reel IDs for tail-loading.
+ */
+internal object ReelTrayResponseReadyFingerprint : Fingerprint(
+    returnType = "V",
+    strings = listOf("ReelTrayManager.onReelTrayResponseReady - useCache: ", "highlightRewind"),
+    filters = listOf(
+        fieldAccess(opcode = Opcode.IGET_OBJECT, type = "Ljava/util/List;"),
+        opcode(Opcode.IF_EQZ, location = MatchAfterImmediately()),
+        methodCall(
+            smali = "Ljava/util/AbstractCollection;->addAll(Ljava/util/Collection;)Z",
+            location = MatchAfterImmediately(),
+        ),
+    ),
 )
 
 /**
@@ -180,11 +195,23 @@ internal object IgFragmentActivityOnCreateFingerprint : Fingerprint(
     returnType = "V",
 )
 
-internal object IgFragmentActivityOnResumeFingerprint : Fingerprint(
-    definingClass = IG_FRAGMENT_ACTIVITY_CLASS,
-    name = "onResume",
-    parameters = listOf(),
+/**
+ * Inflates the profile header view group where Edit/Share profile buttons live.
+ */
+internal object ProfileUserInfoViewBinderFingerprint : Fingerprint(
+    filters = listOf(
+        string("ProfileUserInfoViewBinder.newView"),
+        opcode(Opcode.MOVE_RESULT_OBJECT),
+    ),
+)
+
+/**
+ * Holds profile metadata including whether the viewed profile is the signed-in user's own profile.
+ */
+internal object ProfileRelatedDetailsFingerprint : Fingerprint(
     returnType = "V",
+    parameters = listOf(),
+    strings = listOf("is_self", "trigger", "content_source", "destination"),
 )
 
 // The user, media and friendship getters below are obfuscated, so they are found by what they read.
@@ -237,19 +264,31 @@ internal object ProfilePictureFingerprint : Fingerprint(
     filters = listOf(string("profile_pic_url")),
 )
 
-internal object FriendshipStatusFingerprint : Fingerprint(
-    definingClass = USER_CLASS,
-    parameters = listOf(),
-    returnType = FRIENDSHIP_STATUS_CLASS,
+/**
+ * Binder group for the LoadMore spinner row.
+ */
+internal object LoadMoreBinderGroupFingerprint : Fingerprint(
+    name = "bindView",
+    returnType = "V",
+    filters = listOf(
+        string("null cannot be cast to non-null type com.instagram.ui.widget.loadmore.LoadMoreButton.LoadMoreInterface"),
+        opcode(Opcode.CHECK_CAST),
+    ),
 )
 
 /**
- * Turns a friendship status into a map with keys such as "following".
+ * Maps a LoadMoreInterface to its display state (loading / failed / hasItems / hasMore).
  */
-internal object FriendshipStatusMapperFingerprint : Fingerprint(
-    returnType = "Ljava/util/Map;",
-    parameters = listOf(FRIENDSHIP_STATUS_CLASS),
-    strings = listOf("blocking", "followed_by", "following", "incoming_request"),
+internal fun loadMoreStateFingerprint(loadMoreInterface: String) = Fingerprint(
+    isStatic = true,
+    returnType = "Ljava/lang/Integer;",
+    parameters = listOf(loadMoreInterface),
+    filters = listOf(
+        methodCall(definingClass = loadMoreInterface, name = "isLoading", returnType = "Z"),
+        methodCall(definingClass = loadMoreInterface, parameters = emptyList(), returnType = "Z"),
+        methodCall(definingClass = loadMoreInterface, parameters = emptyList(), returnType = "Z"),
+        methodCall(definingClass = loadMoreInterface, parameters = emptyList(), returnType = "Z"),
+    ),
 )
 
 internal object MediaUserFingerprint : Fingerprint(

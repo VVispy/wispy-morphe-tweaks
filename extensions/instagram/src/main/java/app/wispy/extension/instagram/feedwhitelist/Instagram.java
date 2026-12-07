@@ -11,7 +11,6 @@ package app.wispy.extension.instagram.feedwhitelist;
 import android.app.Activity;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * Reads Instagram's obfuscated objects. Every method here is a stub whose body is replaced at
@@ -54,11 +53,6 @@ final class Instagram {
         return null;
     }
 
-    /** Friendship of the signed-in user with a user, with keys such as "following". */
-    static Map<?, ?> friendshipStatus(Object user) {
-        return null;
-    }
-
     /** Session of an Instagram activity. */
     static Object activitySession(Activity activity) {
         return null;
@@ -67,6 +61,11 @@ final class Instagram {
     /** Id of the signed-in user, or null if the session is not a signed-in one. */
     static String sessionUserId(Object session) {
         return null;
+    }
+
+    /** True if the profile info object represents the signed-in user's own profile. */
+    static boolean isSelfProfile(Object profileInfo) {
+        return false;
     }
 
     /** Builds Instagram's user list request and runs it inline. */
@@ -80,5 +79,14 @@ final class Instagram {
 
     static String responseNextMaxId(Object response) {
         return null;
+    }
+
+    /** True if a LoadMoreInterface has more pages and is neither loading nor failed. */
+    static boolean canLoadMore(Object loadMore) {
+        return false;
+    }
+
+    /** Triggers loading the next page on a LoadMoreInterface. */
+    static void triggerLoadMore(Object loadMore) {
     }
 }

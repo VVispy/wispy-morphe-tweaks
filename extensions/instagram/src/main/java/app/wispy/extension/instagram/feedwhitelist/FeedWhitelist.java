@@ -10,6 +10,8 @@ package app.wispy.extension.instagram.feedwhitelist;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -22,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Followed accounts whose home feed posts and stories are kept (whitelist) or hidden (blacklist).
@@ -65,6 +68,10 @@ public final class FeedWhitelist {
     private static Set<String> feedIds = Collections.emptySet();
     private static Set<String> storyIds = Collections.emptySet();
     private static boolean blacklist;
+    private static final Set<Object> homeLoadMoreBinders =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private static long lastAutoLoadMoreMs;
 
     private FeedWhitelist() {
     }
@@ -161,12 +168,59 @@ public final class FeedWhitelist {
             Object owner = Instagram.mediaUser(Instagram.feedItemMedia(item));
             String ownerId = Instagram.userId(owner);
             if (ownerId == null) return true;
-            if (ids.contains(ownerId)) return !hide;
-            // Only followed accounts are filtered, so suggested posts are left to Instagram.
-            return hide || !isFollowed(owner);
+            return ids.contains(ownerId) != hide;
         } catch (Throwable e) {
             Log.e(TAG, "Failed to read the owner of a feed item", e);
             return true;
+        }
+    }
+
+    /** Injection point: records the LoadMore binder instance used by the Home feed. */
+    public static void markHomeLoadMoreBinder(Object binder) {
+        if (binder != null) homeLoadMoreBinders.add(binder);
+    }
+
+    /**
+     * Injection point: called from MainfeedAdapter.buildModels when the Home feed store is empty.
+     * Auto-triggers the next page when a feed whitelist filtered out everything on the current page.
+     */
+    public static void onEmptyHomeFeed(Object loadMore) {
+        maybeAutoLoadMore(loadMore);
+    }
+
+    /**
+     * Injection point: auto-triggers the next page when the Home feed's LoadMore row is bound
+     * while a feed whitelist is active.
+     */
+    public static void onLoadMoreBind(Object binder, Object loadMore) {
+        if (binder != null && homeLoadMoreBinders.contains(binder)) {
+            maybeAutoLoadMore(loadMore);
+        }
+    }
+
+    private static void maybeAutoLoadMore(Object loadMore) {
+        try {
+            if (loadMore == null) return;
+            boolean active;
+            synchronized (FeedWhitelist.class) {
+                load();
+                active = !feedIds.isEmpty() && !blacklist;
+            }
+            if (!active || !Instagram.canLoadMore(loadMore)) return;
+            long now = System.currentTimeMillis();
+            if (now - lastAutoLoadMoreMs < 400L) return;
+            lastAutoLoadMoreMs = now;
+            mainHandler.post(() -> {
+                try {
+                    if (Instagram.canLoadMore(loadMore)) {
+                        Instagram.triggerLoadMore(loadMore);
+                    }
+                } catch (Throwable e) {
+                    Log.e(TAG, "Failed to auto-load next feed page", e);
+                }
+            });
+        } catch (Throwable e) {
+            Log.e(TAG, "Failed to auto-load next feed page", e);
         }
     }
 
@@ -201,10 +255,32 @@ public final class FeedWhitelist {
         }
     }
 
-    /** An unknown friendship counts as followed, so whitelisted feeds don't leak followed posts. */
-    private static boolean isFollowed(Object user) {
-        Map<?, ?> friendship = Instagram.friendshipStatus(user);
-        return friendship == null || !Boolean.FALSE.equals(friendship.get("following"));
+    /**
+     * Injection point: remaining reel IDs queued for story tray tail-loading.
+     */
+    public static List<String> filterRemainingReelIds(List<String> reelIds) {
+        try {
+            if (reelIds == null || reelIds.isEmpty()) return reelIds;
+            Set<String> ids;
+            boolean hide;
+            synchronized (FeedWhitelist.class) {
+                load();
+                ids = storyIds;
+                hide = blacklist;
+            }
+            if (ids.isEmpty()) return reelIds;
+
+            List<String> filtered = new ArrayList<>();
+            for (String id : reelIds) {
+                if (id != null && ids.contains(id) != hide) {
+                    filtered.add(id);
+                }
+            }
+            return filtered;
+        } catch (Throwable e) {
+            Log.e(TAG, "Failed to filter remaining story tray ids", e);
+            return reelIds;
+        }
     }
 
     private static Map<String, Account> parse(String value) {

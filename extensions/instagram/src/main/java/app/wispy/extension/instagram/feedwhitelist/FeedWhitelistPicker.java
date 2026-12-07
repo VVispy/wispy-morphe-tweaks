@@ -12,6 +12,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
@@ -25,7 +26,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
-import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -43,13 +43,13 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * The menu, opened by long-pressing the Home tab: the whitelist or blacklist mode, the selected
- * accounts, then every followed account.
+ * The menu, opened from a button in your profile header: the whitelist or blacklist mode, the
+ * selected accounts, then every followed account.
  */
 @SuppressWarnings("unused")
 public final class FeedWhitelistPicker {
 
-    private static final String MAIN_ACTIVITY = "com.instagram.mainactivity.InstagramMainActivity";
+    private static final Object PROFILE_BUTTON_TAG = new Object();
 
     private static final int TYPE_MODE = 0;
     private static final int TYPE_HEADER = 1;
@@ -155,40 +155,59 @@ public final class FeedWhitelistPicker {
         }
     }
 
-    /** Injection point: makes a long press on the Home tab open the menu. */
-    public static void onActivityResume(Activity activity) {
+    /** Injection point: adds a button in the signed-in user's profile header near Edit/Share profile. */
+    public static void addProfileHeaderButton(ViewGroup container, Object profileInfo) {
         try {
-            if (!MAIN_ACTIVITY.equals(activity.getClass().getName())) return;
-            int tabId = activity.getResources().getIdentifier("feed_tab", "id", activity.getPackageName());
-            if (tabId == 0) return;
-            View decor = activity.getWindow().getDecorView();
-            if (attach(activity, tabId)) return;
-            // The tab bar may not exist yet.
-            decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-                @Override
-                public void onGlobalLayout() {
-                    if (attach(activity, tabId) && decor.getViewTreeObserver().isAlive()) {
-                        decor.getViewTreeObserver().removeOnGlobalLayoutListener(this);
-                    }
+            if (container == null || profileInfo == null) return;
+            if (!Instagram.isSelfProfile(profileInfo)) return;
+            if (container.findViewWithTag(PROFILE_BUTTON_TAG) != null) return;
+
+            Context buttonContext = container.getContext();
+            Activity activity = findActivity(buttonContext);
+            if (activity == null) return;
+
+            Style buttonStyle = new Style(buttonContext);
+            TextView button = new TextView(buttonContext);
+            button.setTag(PROFILE_BUTTON_TAG);
+            button.setText("Feed whitelist");
+            button.setTextColor(buttonStyle.primaryText);
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            button.setTypeface(Typeface.DEFAULT_BOLD);
+            button.setGravity(Gravity.CENTER);
+            button.setSingleLine(true);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(buttonStyle.fieldBackground);
+            bg.setCornerRadius(Style.dp(buttonContext, 8));
+            button.setBackground(bg);
+
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Style.dp(buttonContext, 34));
+            int horizontal = Style.dp(buttonContext, 12);
+            int vertical = Style.dp(buttonContext, 8);
+            params.setMargins(horizontal, vertical, horizontal, vertical);
+            button.setLayoutParams(params);
+            button.setOnClickListener(view -> {
+                try {
+                    new FeedWhitelistPicker(activity).show();
+                } catch (Throwable e) {
+                    Log.e(FeedWhitelist.TAG, "Failed to open the menu", e);
                 }
             });
+
+            container.addView(button);
         } catch (Throwable e) {
-            Log.e(FeedWhitelist.TAG, "Failed to hook the Home tab", e);
+            Log.e(FeedWhitelist.TAG, "Failed to add profile header button", e);
         }
     }
 
-    private static boolean attach(Activity activity, int tabId) {
-        View tab = activity.findViewById(tabId);
-        if (tab == null) return false;
-        tab.setOnLongClickListener(view -> {
-            try {
-                new FeedWhitelistPicker(activity).show();
-            } catch (Throwable e) {
-                Log.e(FeedWhitelist.TAG, "Failed to open the menu", e);
-            }
-            return true;
-        });
-        return true;
+    private static Activity findActivity(Context context) {
+        Context current = context;
+        while (current instanceof ContextWrapper) {
+            if (current instanceof Activity) return (Activity) current;
+            current = ((ContextWrapper) current).getBaseContext();
+        }
+        return null;
     }
 
     private FeedWhitelistPicker(Activity activity) {
