@@ -77,12 +77,14 @@ internal object MainFeedStoreFingerprint : Fingerprint(
  * Adds decoded reels to the home story tray.
  */
 internal object PopulateStoryTrayFingerprint : Fingerprint(
+    isStatic = true,
     returnType = "V",
     parameters = listOf(
-        "L", "L", "L", USER_CLASS, "Ljava/lang/String;",
+        "L", "L", "L", "L", "Ljava/lang/String;",
         "Ljava/util/List;", "Ljava/util/List;", "Z", "Z",
     ),
     filters = listOf(string("ReelStore.maybeAddNewTrayReelResponseItemIntfs")),
+    custom = { method, _ -> method.parameterTypes.take(4).contains(USER_CLASS) },
 )
 
 /**
@@ -95,7 +97,7 @@ internal object UserListRequestFingerprint : Fingerprint(
         "Ljava/lang/String;", "Ljava/lang/String;", "Ljava/lang/String;",
         "I", "Z", "Z", "Z", "Z",
     ),
-    strings = listOf("search_surface", "max_id", "rank_token", "filter_dismissed_users", "enable_groups"),
+    strings = listOf("max_id", "filter_dismissed_users", "enable_groups"),
     filters = listOf(
         fieldAccess(opcode = Opcode.SGET_OBJECT),
         // Response parser.
@@ -210,8 +212,14 @@ internal object UsernameFingerprint : Fingerprint(
     returnType = "Ljava/lang/String;",
     parameters = listOf(),
     filters = listOf(
-        literal(-265713450),
-        methodCall(name = "getOptionalStringValueNative", location = MatchAfterWithin(1)),
+        literal("username".hashCode()),
+        methodCall(
+            definingClass = "Lcom/instagram/pando/livetree/LiveTreeJNI;",
+            parameters = listOf("I"),
+            returnType = "Ljava/lang/String;",
+            opcode = Opcode.INVOKE_VIRTUAL,
+            location = MatchAfterWithin(1),
+        ),
     ),
 )
 

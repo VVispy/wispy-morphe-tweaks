@@ -103,7 +103,11 @@ val whitelistFollowedAccountsPatch =
             val itemType = MainFeedResponseParseFingerprint.instructionMatches[1].methodReference.returnType
             val mediaGetter = classDefBy(itemType).methods.singleOrNull { method ->
                 !AccessFlags.STATIC.isSet(method.accessFlags) &&
-                    method.parameterTypes.isEmpty() && method.returnType == MEDIA_CLASS
+                    method.parameterTypes.isEmpty() && method.returnType == MEDIA_CLASS &&
+                    method.implementation?.instructions?.any { instruction ->
+                        instruction.opcode == Opcode.INSTANCE_OF &&
+                            instruction.getReference<TypeReference>()?.type == MEDIA_CLASS
+                    } == true
             } ?: throw PatchException("Could not resolve the media getter of $itemType")
             replaceStub("feedItemMedia", 2, guardedGetter(itemType, mediaGetter.getter))
 
@@ -183,13 +187,22 @@ val whitelistFollowedAccountsPatch =
             }
 
             // Home story tray, after decoding. The signed-in user is passed so their own story stays.
-            PopulateStoryTrayFingerprint.method.addInstructions(
-                0,
-                """
-                invoke-static/range { p3 .. p5 }, $WHITELIST_CLASS->filterStoryTray(Ljava/lang/Object;Ljava/lang/String;Ljava/util/List;)Ljava/util/List;
-                move-result-object p5
-                """.trimIndent(),
-            )
+            PopulateStoryTrayFingerprint.method.apply {
+                val userParamIndex = parameterTypes.indexOf(USER_CLASS)
+                if (userParamIndex < 0) {
+                    throw PatchException("Could not resolve the viewer parameter of $this")
+                }
+                val reelsParamIndex = parameterTypes.indexOf("Ljava/util/List;")
+                addInstructions(
+                    0,
+                    """
+                    move-object/from16 v0, p$userParamIndex
+                    move-object/from16 v1, p$reelsParamIndex
+                    invoke-static { v0, v1 }, $WHITELIST_CLASS->filterStoryTray(Ljava/lang/Object;Ljava/util/List;)Ljava/util/List;
+                    move-result-object p$reelsParamIndex
+                    """.trimIndent(),
+                )
+            }
 
             // The Following list request, its callback and the way Instagram runs a request inline.
             val userListRequest = UserListRequestFingerprint.method

@@ -172,9 +172,8 @@ public final class FeedWhitelist {
 
     /**
      * Injection point: the reels about to be added to the home story tray.
-     * The parameters follow the hooked method's registers: the signed-in user, unused, the reels.
      */
-    public static List<Object> filterStoryTray(Object viewer, String unused, List<Object> reels) {
+    public static List<Object> filterStoryTray(Object viewer, List<Object> reels) {
         try {
             if (reels == null || reels.isEmpty()) return reels;
             Set<String> ids;
