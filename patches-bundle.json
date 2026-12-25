@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-25T02:17:15",
-  "description": "## [1.1.0](https://github.com/VVispy/wispy-morphe-tweaks/compare/v1.0.0...v1.1.0) (2026-12-25)\n\n### ✨ New Features\n\n* **Instagram:** Support 458.0.0.58.163 ([61ffe79](https://github.com/VVispy/wispy-morphe-tweaks/commit/61ffe79b51d7c7760915d42064e8bc8a0f672e77))",
-  "download_url": "https://github.com/VVispy/wispy-morphe-tweaks/releases/download/v1.1.0/patches-1.1.0.mpp",
+  "created_at": "2026-12-25T02:38:25",
+  "description": "## [1.1.1](https://github.com/VVispy/wispy-morphe-tweaks/compare/v1.1.0...v1.1.1) (2026-12-25)\n\n### 🐛 Bug Fixes\n\n* **Instagram:** Remove stories of deselected accounts on refresh ([e8b3f9c](https://github.com/VVispy/wispy-morphe-tweaks/commit/e8b3f9cb8de2bdd441e943339953f9ee6df7aac2))",
+  "download_url": "https://github.com/VVispy/wispy-morphe-tweaks/releases/download/v1.1.1/patches-1.1.1.mpp",
   "signature_download_url": "",
-  "version": "1.1.0"
+  "version": "1.1.1"
 }
