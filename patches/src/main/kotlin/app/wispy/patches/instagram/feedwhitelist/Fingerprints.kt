@@ -22,10 +22,42 @@ import com.android.tools.smali.dexlib2.Opcode
 
 internal const val IG_FRAGMENT_ACTIVITY_CLASS = "Lcom/instagram/base/activity/IgFragmentActivity;"
 internal const val USER_SESSION_CLASS = "Lcom/instagram/common/session/UserSession;"
-internal const val USER_CLASS = "Lcom/instagram/user/model/User;"
-internal const val MEDIA_CLASS = "Lcom/instagram/feed/media/Media;"
 internal const val REEL_RESPONSE_ITEM_CLASS = "Lcom/instagram/model/reels/ReelResponseItem;"
-internal const val IMAGE_URL_CLASS = "Lcom/instagram/common/typedurl/ImageUrl;"
+private const val LIVE_TREE_CLASS = "Lcom/instagram/pando/livetree/LiveTreeJNI;"
+
+/**
+ * Obfuscated model class, found by its server type name. The plain data class behind each model
+ * has the same type name, but only the model itself holds a live tree.
+ */
+internal open class ModelTypeNameFingerprint(typeName: String) : Fingerprint(
+    name = "getTypeName",
+    returnType = "Ljava/lang/String;",
+    parameters = listOf(),
+    strings = listOf(typeName),
+    custom = { _, classDef -> classDef.fields.any { it.type == LIVE_TREE_CLASS } },
+)
+
+internal object UserTypeNameFingerprint : ModelTypeNameFingerprint("XDTUserDict")
+
+internal object MediaTypeNameFingerprint : ModelTypeNameFingerprint("XDTMediaDict")
+
+internal val USER_CLASS: String get() = UserTypeNameFingerprint.originalClassDef.type
+internal val MEDIA_CLASS: String get() = MediaTypeNameFingerprint.originalClassDef.type
+
+/**
+ * Reads a model's value by the hash code of its server field name.
+ */
+internal fun modelValueFingerprint(modelClass: String) = Fingerprint(
+    definingClass = modelClass,
+    isStatic = false,
+    returnType = "Ljava/lang/Object;",
+    parameters = listOf("I"),
+    filters = listOf(
+        opcode(Opcode.SHR_INT_LIT8),
+        opcode(Opcode.AND_INT_LIT8, location = MatchAfterImmediately()),
+        opcode(Opcode.PACKED_SWITCH, location = MatchAfterImmediately()),
+    ),
+)
 
 /**
  * Home feed response parser, which names the home feed item type.
@@ -93,8 +125,11 @@ internal object ReelTrayResponseReadyFingerprint : Fingerprint(
     returnType = "V",
     strings = listOf("ReelTrayManager.onReelTrayResponseReady - useCache: ", "highlightRewind"),
     filters = listOf(
-        fieldAccess(opcode = Opcode.IGET_OBJECT, type = "Ljava/util/List;"),
-        opcode(Opcode.IF_EQZ, location = MatchAfterImmediately()),
+        methodCall(opcode = Opcode.INVOKE_INTERFACE, parameters = listOf(), returnType = "Ljava/util/List;"),
+        opcode(Opcode.MOVE_RESULT_OBJECT, location = MatchAfterImmediately()),
+        opcode(Opcode.IF_NEZ, location = MatchAfterImmediately()),
+        // Empty list used when there are no remaining reels.
+        opcode(Opcode.SGET_OBJECT, location = MatchAfterImmediately()),
         methodCall(
             smali = "Ljava/util/AbstractCollection;->addAll(Ljava/util/Collection;)Z",
             location = MatchAfterImmediately(),
@@ -132,7 +167,12 @@ internal object InlineProfileRequestFingerprint : Fingerprint(
     parameters = listOf(USER_SESSION_CLASS, "Ljava/lang/String;"),
     returnType = USER_CLASS,
     filters = listOf(
-        string("users/%s/info/"),
+        // Request path and its arguments. The path itself is not always a plain string.
+        methodCall(
+            opcode = Opcode.INVOKE_VIRTUAL,
+            parameters = listOf("Ljava/lang/String;", "[Ljava/lang/Object;"),
+            returnType = "V",
+        ),
         methodCall(opcode = Opcode.INVOKE_VIRTUAL, parameters = listOf("L"), returnType = "V"),
         methodCall(
             opcode = Opcode.INVOKE_STATIC,
@@ -206,62 +246,17 @@ internal object ProfileUserInfoViewBinderFingerprint : Fingerprint(
 )
 
 /**
- * Holds profile metadata including whether the viewed profile is the signed-in user's own profile.
+ * Logs profile metadata, starting with whether the viewed profile is the signed-in user's own.
+ * The key of that flag is not always a plain string.
  */
-internal object ProfileRelatedDetailsFingerprint : Fingerprint(
+internal fun profileRelatedDetailsFingerprint(candidateClasses: Set<String>) = Fingerprint(
     returnType = "V",
-    parameters = listOf(),
-    strings = listOf("is_self", "trigger", "content_source", "destination"),
-)
-
-// The user, media and friendship getters below are obfuscated, so they are found by what they read.
-
-internal object UserIdFingerprint : Fingerprint(
-    definingClass = USER_CLASS,
-    returnType = "Lcom/facebook/pando/TreeUpdaterJNI;",
+    strings = listOf("trigger", "destination"),
     filters = listOf(
-        string("strong_id__"),
-        methodCall(
-            definingClass = "this",
-            parameters = listOf(),
-            returnType = "Ljava/lang/String;",
-            opcode = Opcode.INVOKE_VIRTUAL,
-            location = MatchAfterImmediately(),
-        ),
+        fieldAccess(definingClass = "this", type = "Z", opcode = Opcode.IGET_BOOLEAN),
+        string("trigger", location = MatchAfterWithin(2)),
     ),
-)
-
-/**
- * The username getter decodes its JSON key from a byte blob at runtime, so it is matched by the field id.
- */
-internal object UsernameFingerprint : Fingerprint(
-    definingClass = USER_CLASS,
-    returnType = "Ljava/lang/String;",
-    parameters = listOf(),
-    filters = listOf(
-        literal("username".hashCode()),
-        methodCall(
-            definingClass = "Lcom/instagram/pando/livetree/LiveTreeJNI;",
-            parameters = listOf("I"),
-            returnType = "Ljava/lang/String;",
-            opcode = Opcode.INVOKE_VIRTUAL,
-            location = MatchAfterWithin(1),
-        ),
-    ),
-)
-
-internal object FullNameFingerprint : Fingerprint(
-    definingClass = USER_CLASS,
-    returnType = "Ljava/lang/String;",
-    parameters = listOf(),
-    filters = listOf(string("full_name")),
-)
-
-internal object ProfilePictureFingerprint : Fingerprint(
-    definingClass = USER_CLASS,
-    returnType = IMAGE_URL_CLASS,
-    parameters = listOf(),
-    filters = listOf(string("profile_pic_url")),
+    custom = { _, classDef -> classDef.type in candidateClasses },
 )
 
 /**
@@ -291,9 +286,15 @@ internal fun loadMoreStateFingerprint(loadMoreInterface: String) = Fingerprint(
     ),
 )
 
-internal object MediaUserFingerprint : Fingerprint(
-    definingClass = MEDIA_CLASS,
-    returnType = USER_CLASS,
-    parameters = listOf(),
-    strings = listOf("user"),
+/**
+ * Requests the next home feed page. Its class is the home feed's LoadMoreInterface.
+ */
+internal object MainFeedLoadMoreFingerprint : Fingerprint(
+    returnType = "V",
+    parameters = listOf("Ljava/util/Map;", "Z"),
+    filters = listOf(
+        string("cached_feed_item_ids"),
+        string("pagination_source"),
+        string("feed_recs"),
+    ),
 )

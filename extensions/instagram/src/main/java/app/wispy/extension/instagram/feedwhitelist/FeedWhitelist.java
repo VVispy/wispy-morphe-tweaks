@@ -17,6 +17,7 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Followed accounts whose home feed posts and stories are kept (whitelist) or hidden (blacklist).
@@ -71,7 +73,20 @@ public final class FeedWhitelist {
     private static final Set<Object> homeLoadMoreBinders =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private static long lastAutoLoadMoreMs;
+    /** Posts to have in the feed, and to add when its end is reached, without having to scroll. */
+    private static final int AUTO_LOAD_POSTS = 5;
+    /** Pages loaded for that before auto-loading pauses. */
+    private static final int MAX_AUTO_LOADS = 20;
+    /** How long after the last auto-loaded page a paused feed may auto-load again. */
+    private static final long AUTO_LOAD_PAUSE_MS = 30_000L;
+    /** How often a running page request is checked, and how many checks to wait for it. */
+    private static final long AUTO_LOAD_CHECK_MS = 500L;
+    private static final int MAX_AUTO_LOAD_WAITS = 60;
+    private static final AtomicInteger autoLoads = new AtomicInteger();
+    private static volatile WeakReference<Object> homeStore = new WeakReference<>(null);
+    // Main thread only.
+    private static long lastAutoLoadMs;
+    private static boolean autoLoading;
 
     private FeedWhitelist() {
     }
@@ -114,6 +129,7 @@ public final class FeedWhitelist {
         selected = Collections.unmodifiableMap(accounts);
         feedIds = feed;
         storyIds = story;
+        autoLoads.set(0);
     }
 
     /** Accounts selected for the feed or stories by id, in the order they were picked. */
@@ -149,6 +165,7 @@ public final class FeedWhitelist {
     static synchronized void setBlacklist(boolean value) {
         load();
         blacklist = value;
+        autoLoads.set(0);
         SharedPreferences preferences = preferences();
         if (preferences != null) preferences.edit().putBoolean(KEY_BLACKLIST, value).apply();
     }
@@ -165,14 +182,28 @@ public final class FeedWhitelist {
             }
             if (ids.isEmpty()) return true;
             // Feed units without a post, such as the end of feed marker, are not filtered.
-            Object owner = Instagram.mediaUser(Instagram.feedItemMedia(item));
-            String ownerId = Instagram.userId(owner);
-            if (ownerId == null) return true;
-            return ids.contains(ownerId) != hide;
+            String ownerId = postOwnerId(item);
+            return ownerId == null || ids.contains(ownerId) != hide;
         } catch (Throwable e) {
             Log.e(TAG, "Failed to read the owner of a feed item", e);
             return true;
         }
+    }
+
+    /** ID of the account that posted a feed item, or null if it is not a post. */
+    private static String postOwnerId(Object item) {
+        return Instagram.userId(Instagram.mediaUser(Instagram.feedItemMedia(item)));
+    }
+
+    /** Posts in the home feed, without units such as the end of feed marker. */
+    private static int countPosts() {
+        List<?> items = Instagram.feedItems(homeStore.get());
+        if (items == null) return 0;
+        int posts = 0;
+        for (Object item : items.toArray()) {
+            if (postOwnerId(item) != null) posts++;
+        }
+        return posts;
     }
 
     /** Injection point: records the LoadMore binder instance used by the Home feed. */
@@ -181,47 +212,75 @@ public final class FeedWhitelist {
     }
 
     /**
-     * Injection point: called from MainfeedAdapter.buildModels when the Home feed store is empty.
-     * Auto-triggers the next page when a feed whitelist filtered out everything on the current page.
+     * Injection point: called from MainfeedAdapter.buildModels, so after every change to the feed.
+     * Instagram only loads further pages while scrolling, which a mostly filtered feed is too short for.
      */
-    public static void onEmptyHomeFeed(Object loadMore) {
-        maybeAutoLoadMore(loadMore);
+    public static void onHomeFeedBuilt(Object store, Object loadMore) {
+        if (homeStore.get() != store) homeStore = new WeakReference<>(store);
+        startAutoLoad(loadMore, false);
     }
 
-    /**
-     * Injection point: auto-triggers the next page when the Home feed's LoadMore row is bound
-     * while a feed whitelist is active.
-     */
+    /** Injection point: called when the Home feed's LoadMore row is bound. */
     public static void onLoadMoreBind(Object binder, Object loadMore) {
-        if (binder != null && homeLoadMoreBinders.contains(binder)) {
-            maybeAutoLoadMore(loadMore);
-        }
+        if (binder != null && homeLoadMoreBinders.contains(binder)) startAutoLoad(loadMore, true);
     }
 
-    private static void maybeAutoLoadMore(Object loadMore) {
+    private static synchronized boolean isFeedFiltered() {
+        load();
+        return !feedIds.isEmpty();
+    }
+
+    /** Loads pages until the feed has enough posts, or enough more posts if its end was reached. */
+    private static void startAutoLoad(Object loadMore, boolean endReached) {
         try {
-            if (loadMore == null) return;
-            boolean active;
-            synchronized (FeedWhitelist.class) {
-                load();
-                active = !feedIds.isEmpty() && !blacklist;
-            }
-            if (!active || !Instagram.canLoadMore(loadMore)) return;
-            long now = System.currentTimeMillis();
-            if (now - lastAutoLoadMoreMs < 400L) return;
-            lastAutoLoadMoreMs = now;
+            if (loadMore == null || !isFeedFiltered()) return;
             mainHandler.post(() -> {
+                if (autoLoading) return;
                 try {
-                    if (Instagram.canLoadMore(loadMore)) {
-                        Instagram.triggerLoadMore(loadMore);
-                    }
+                    int posts = countPosts();
+                    int wantedPosts = endReached ? posts + AUTO_LOAD_POSTS : AUTO_LOAD_POSTS;
+                    if (posts >= wantedPosts) return;
+                    if (System.currentTimeMillis() - lastAutoLoadMs >= AUTO_LOAD_PAUSE_MS) autoLoads.set(0);
+                    autoLoading = true;
+                    continueAutoLoad(loadMore, wantedPosts, 0);
                 } catch (Throwable e) {
-                    Log.e(TAG, "Failed to auto-load next feed page", e);
+                    Log.e(TAG, "Failed to count the posts in the feed", e);
                 }
             });
         } catch (Throwable e) {
-            Log.e(TAG, "Failed to auto-load next feed page", e);
+            Log.e(TAG, "Failed to auto-load the next feed page", e);
         }
+    }
+
+    /** Requests pages one at a time, checking on each request until it has finished. */
+    private static void continueAutoLoad(Object loadMore, int wantedPosts, int waits) {
+        try {
+            if (isFeedFiltered() && waits < MAX_AUTO_LOAD_WAITS) {
+                if (Instagram.isLoadingPage(loadMore)) {
+                    mainHandler.postDelayed(
+                            () -> continueAutoLoad(loadMore, wantedPosts, waits + 1), AUTO_LOAD_CHECK_MS);
+                    return;
+                }
+                int posts = countPosts();
+                boolean morePages = Instagram.hasMorePages(loadMore);
+                if (posts >= wantedPosts) {
+                    autoLoads.set(0);
+                } else if (morePages && autoLoads.get() < MAX_AUTO_LOADS) {
+                    Log.i(TAG, "Loading feed page " + autoLoads.incrementAndGet() + " of up to "
+                            + MAX_AUTO_LOADS + ", " + posts + " of " + wantedPosts + " posts");
+                    lastAutoLoadMs = System.currentTimeMillis();
+                    Instagram.triggerLoadMore(loadMore);
+                    mainHandler.postDelayed(
+                            () -> continueAutoLoad(loadMore, wantedPosts, 0), AUTO_LOAD_CHECK_MS);
+                    return;
+                }
+                Log.i(TAG, "Stopped loading at " + posts + " of " + wantedPosts + " posts after "
+                        + autoLoads.get() + " pages, more pages: " + morePages);
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "Failed to auto-load the next feed page", e);
+        }
+        autoLoading = false;
     }
 
     /**

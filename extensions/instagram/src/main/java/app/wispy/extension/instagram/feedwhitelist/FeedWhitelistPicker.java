@@ -507,7 +507,7 @@ public final class FeedWhitelistPicker {
                 ? "The home page hides posts and stories from the accounts selected for them."
                 : "The home page only shows posts and stories from the accounts selected for them. "
                 + "If no account is selected for posts or for stories, those aren't filtered. "
-                + "Suggested posts from accounts you don't follow aren't affected.")
+                + "Suggested posts from other accounts are hidden too.")
                 + " Changes apply to posts and stories loaded from now on, so refresh the home page "
                 + "or restart Instagram to see them.");
     }

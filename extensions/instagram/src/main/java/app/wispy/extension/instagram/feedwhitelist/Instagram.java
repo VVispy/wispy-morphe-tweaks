@@ -81,8 +81,18 @@ final class Instagram {
         return null;
     }
 
-    /** True if a LoadMoreInterface has more pages and is neither loading nor failed. */
-    static boolean canLoadMore(Object loadMore) {
+    /** The items in the home feed store. */
+    static List<?> feedItems(Object store) {
+        return null;
+    }
+
+    /** True while the home feed is requesting a page. */
+    static boolean isLoadingPage(Object loadMore) {
+        return false;
+    }
+
+    /** True if a LoadMoreInterface has more pages and its last request didn't fail. */
+    static boolean hasMorePages(Object loadMore) {
         return false;
     }
 

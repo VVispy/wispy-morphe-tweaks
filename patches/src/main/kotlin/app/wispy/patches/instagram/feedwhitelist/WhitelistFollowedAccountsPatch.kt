@@ -89,6 +89,18 @@ private fun guardedGetter(receiverType: String, getter: String) =
         """,
     )
 
+/** Value of a model's server field [key], guarded so other objects return null. */
+private fun guardedModelValue(modelClass: String, key: String, valueType: String = "Ljava/lang/Object;") =
+    guarded(
+        modelClass,
+        """
+        const v0, ${key.hashCode()}
+        invoke-virtual {p0, v0}, ${modelValueFingerprint(modelClass).originalMethod}
+        move-result-object p0
+        check-cast p0, $valueType
+        """,
+    )
+
 /** Runs [body] on p0 if it is a [receiverType] and returns v0, or false otherwise. */
 private fun guardedBoolean(receiverType: String, body: String) =
     """
@@ -124,50 +136,40 @@ val whitelistFollowedAccountsPatch =
     }
 
 private fun patchModelGetters() {
-    // Media of a home feed item.
+    // Media of a home feed item. Older versions also have a getter that casts without checking the
+    // item's type first, which fails on items without a post.
     val itemType = MainFeedResponseParseFingerprint.instructionMatches[1].methodReference.returnType
+    val mediaClass = MEDIA_CLASS
     val mediaGetter = classDefBy(itemType).methods.singleOrNull { method ->
         !AccessFlags.STATIC.isSet(method.accessFlags) &&
-            method.parameterTypes.isEmpty() && method.returnType == MEDIA_CLASS &&
-            method.implementation?.instructions?.any { instruction ->
-                instruction.opcode == Opcode.INSTANCE_OF &&
-                    instruction.getReference<TypeReference>()?.type == MEDIA_CLASS
-            } == true
+            method.parameterTypes.isEmpty() && method.returnType == mediaClass &&
+            method.firstReference(Opcode.INSTANCE_OF) != null
     } ?: throw PatchException("Could not resolve the media getter of $itemType")
     replaceStub("feedItemMedia", 2, guardedGetter(itemType, mediaGetter.getter))
 
     // Owner of a post and of a story tray reel.
-    replaceStub("mediaUser", 2, guardedGetter(MEDIA_CLASS, MediaUserFingerprint.originalMethod.getter))
-    val reelUserField = classDefBy(REEL_RESPONSE_ITEM_CLASS).fields.firstOrNull { it.type == USER_CLASS }
+    replaceStub("mediaUser", 2, guardedModelValue(mediaClass, "user"))
+    val userClass = USER_CLASS
+    val reelUserField = classDefBy(REEL_RESPONSE_ITEM_CLASS).fields.firstOrNull { it.type == userClass }
         ?: throw PatchException("Could not resolve the user of a story tray reel")
     replaceStub(
         "reelUser",
         2,
         guarded(
             REEL_RESPONSE_ITEM_CLASS,
-            "iget-object p0, p0, $REEL_RESPONSE_ITEM_CLASS->${reelUserField.name}:$USER_CLASS",
+            "iget-object p0, p0, $REEL_RESPONSE_ITEM_CLASS->${reelUserField.name}:$userClass",
         ),
     )
 
     // What is read from a user.
-    val userIdName = UserIdFingerprint.instructionMatches.last().methodReference.name
-    replaceStub("userId", 2, guardedGetter(USER_CLASS, getter(USER_CLASS, userIdName, "Ljava/lang/String;")))
-    replaceStub("username", 2, guardedGetter(USER_CLASS, UsernameFingerprint.originalMethod.getter))
-    replaceStub("fullName", 2, guardedGetter(USER_CLASS, FullNameFingerprint.originalMethod.getter))
-    replaceStub(
-        "profilePictureUrl",
-        2,
-        guarded(
-            USER_CLASS,
-            """
-            invoke-virtual {p0}, ${ProfilePictureFingerprint.originalMethod.getter}
-            move-result-object p0
-            if-eqz p0, :wispy_none
-            invoke-interface {p0}, $IMAGE_URL_CLASS->getUrl()Ljava/lang/String;
-            move-result-object p0
-            """,
-        ),
-    )
+    mapOf(
+        "userId" to "id",
+        "username" to "username",
+        "fullName" to "full_name",
+        "profilePictureUrl" to "profile_pic_url",
+    ).forEach { (stub, key) ->
+        replaceStub(stub, 2, guardedModelValue(userClass, key, "Ljava/lang/String;"))
+    }
 }
 
 private fun patchFeedFiltering() {
@@ -193,10 +195,20 @@ private fun patchFeedFiltering() {
             """.trimIndent(),
             ExternalLabel("wispy_keep", getInstruction(0)),
         )
+
+        // The items in the store, to count the posts that are left.
+        val itemsField = classDefBy(storeBase).fields.singleOrNull {
+            it.type == "Ljava/util/List;" && !AccessFlags.STATIC.isSet(it.accessFlags)
+        } ?: throw PatchException("Could not resolve the items of $storeBase")
+        replaceStub(
+            "feedItems",
+            2,
+            guarded(storeBase, "iget-object p0, p0, $storeBase->${itemsField.name}:Ljava/util/List;"),
+        )
     }
 
-    // Auto-load the next Home feed page when a feed whitelist filters out everything
-    // on the current page or leaves the LoadMore row visible.
+    // Auto-load further Home feed pages when the filter leaves too few posts in the feed
+    // or the LoadMore row is reached.
     val loadMoreBinderType = LoadMoreBinderGroupFingerprint.originalClassDef.type
     val loadMoreInterfaceType = LoadMoreBinderGroupFingerprint.instructionMatches.last()
         .getInstruction<ReferenceInstruction>().getReference<TypeReference>()!!.type
@@ -204,19 +216,39 @@ private fun patchFeedFiltering() {
         it.parameterTypes.isEmpty() && it.returnType == "V"
     } ?: throw PatchException("Could not resolve loadMore() on $loadMoreInterfaceType")
     val loadMoreChecks = loadMoreStateFingerprint(loadMoreInterfaceType).instructionMatches
-    val isLoadingMethod = loadMoreChecks[0].methodReference
     val isFailedMethod = loadMoreChecks[1].methodReference
     val hasMoreMethod = loadMoreChecks[3].methodReference
 
+    // The home feed's isLoading() is also true whenever there are more pages, so the check it makes
+    // for a running request is used instead.
+    val mainFeedLoader = MainFeedLoadMoreFingerprint.originalClassDef
+    if (loadMoreInterfaceType !in mainFeedLoader.interfaces) {
+        throw PatchException("${mainFeedLoader.type} is not a $loadMoreInterfaceType")
+    }
+    val isRequestRunning = mainFeedLoader.methods.single {
+        it.name == loadMoreChecks[0].methodReference.name && it.parameterTypes.isEmpty()
+    }.implementation!!.instructions.mapNotNull { it.getReference<MethodReference>() }.singleOrNull {
+        it.definingClass == mainFeedLoader.type && it.parameterTypes.isEmpty() && it.returnType == "Z" &&
+            it.name != isFailedMethod.name && it.name != hasMoreMethod.name
+    } ?: throw PatchException("Could not resolve the running request check of ${mainFeedLoader.type}")
+
     replaceStub(
-        "canLoadMore",
+        "isLoadingPage",
+        2,
+        guardedBoolean(
+            mainFeedLoader.type,
+            """
+            invoke-virtual { p0 }, $isRequestRunning
+            move-result v0
+            """,
+        ),
+    )
+    replaceStub(
+        "hasMorePages",
         2,
         guardedBoolean(
             loadMoreInterfaceType,
             """
-            invoke-interface { p0 }, $isLoadingMethod
-            move-result v0
-            if-nez v0, :wispy_false
             invoke-interface { p0 }, $isFailedMethod
             move-result v0
             if-nez v0, :wispy_false
@@ -268,22 +300,20 @@ private fun patchFeedFiltering() {
                 idx > 0 && instructions[idx - 1].opcode == Opcode.INVOKE_VIRTUAL &&
                 instructions[idx - 1].getReference<MethodReference>()?.returnType == "Z"
         } ?: throw PatchException("Could not find empty-feed check in MainfeedAdapter.buildModels")
-        val emptyRegister = getInstruction<OneRegisterInstruction>(emptyMoveResultIndex).registerA
+        val storeRegister = getInstruction<FiveRegisterInstruction>(emptyMoveResultIndex - 1).registerC
 
         // Insert bottom-up so indices stay valid.
         addInstruction(
             checkCastIndex + 1,
             "invoke-static/range { v$binderRegister .. v$binderRegister }, $WHITELIST_CLASS->markHomeLoadMoreBinder(Ljava/lang/Object;)V",
         )
-        addInstructionsWithLabels(
+        addInstructions(
             emptyMoveResultIndex + 1,
             """
-            if-eqz v$emptyRegister, :wispy_not_empty
             invoke-interface/range { v$lazyRegister .. v$lazyRegister }, $lazyGetMethod
             move-result-object t0
-            invoke-static { t0 }, $WHITELIST_CLASS->onEmptyHomeFeed(Ljava/lang/Object;)V
+            invoke-static { v$storeRegister, t0 }, $WHITELIST_CLASS->onHomeFeedBuilt(Ljava/lang/Object;Ljava/lang/Object;)V
             """.trimIndent(),
-            ExternalLabel("wispy_not_empty", getInstruction(emptyMoveResultIndex + 1)),
         )
     }
     LoadMoreBinderGroupFingerprint.method.apply {
@@ -318,17 +348,26 @@ private fun patchStoryTray() {
     }
 
     // Filter remaining story tray reel IDs so the tail-load spinner doesn't linger
-    // when all remaining stories are filtered out.
-    ReelTrayResponseReadyFingerprint.let { match ->
-        val ifEqzMatch = match.instructionMatches[1]
-        val listRegister = ifEqzMatch.getInstruction<OneRegisterInstruction>().registerA
-        match.method.addInstructions(
-            ifEqzMatch.index,
-            """
-            invoke-static/range { v$listRegister .. v$listRegister }, $WHITELIST_CLASS->filterRemainingReelIds(Ljava/util/List;)Ljava/util/List;
-            move-result-object v$listRegister
-            """.trimIndent(),
-        )
+    // when all remaining stories are filtered out. The IDs are read again for each list they
+    // are copied to, so every read is filtered.
+    val remainingReelIds = ReelTrayResponseReadyFingerprint.instructionMatches.first().methodReference
+    ReelTrayResponseReadyFingerprint.method.apply {
+        val instructions = implementation!!.instructions
+        val resultIndices = instructions.indices.filter { index ->
+            index > 0 && instructions[index].opcode == Opcode.MOVE_RESULT_OBJECT &&
+                instructions[index - 1].getReference<MethodReference>() == remainingReelIds
+        }
+        // Insert bottom-up so indices stay valid.
+        resultIndices.asReversed().forEach { index ->
+            val listRegister = getInstruction<OneRegisterInstruction>(index).registerA
+            addInstructions(
+                index + 1,
+                """
+                invoke-static/range { v$listRegister .. v$listRegister }, $WHITELIST_CLASS->filterRemainingReelIds(Ljava/util/List;)Ljava/util/List;
+                move-result-object v$listRegister
+                """.trimIndent(),
+            )
+        }
     }
 }
 
@@ -422,10 +461,11 @@ private fun patchFollowingRequest() {
 private fun patchProfileButton() {
     // Determine whether a profile header belongs to the signed-in user.
     val profileInfoType = ProfileUserInfoViewBinderFingerprint.originalMethod.parameterTypes[1].toString()
-    val profileRelatedDetailsClass = ProfileRelatedDetailsFingerprint.originalClassDef
-    val profileRelatedDetailsField = classDefBy(profileInfoType).fields
-        .last { it.type == profileRelatedDetailsClass.type }
-    val isSelfProfileField = profileRelatedDetailsClass.fields.last { it.type == "Z" }
+    val profileInfoFields = classDefBy(profileInfoType).fields
+    val isSelfProfileField = profileRelatedDetailsFingerprint(profileInfoFields.map { it.type }.toSet())
+        .instructionMatches.first().fieldReference
+    val profileRelatedDetailsField = profileInfoFields
+        .last { it.type == isSelfProfileField.definingClass }
     replaceStub(
         "isSelfProfile",
         2,

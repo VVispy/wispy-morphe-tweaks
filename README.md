@@ -6,7 +6,7 @@ Wispy's patches for use with Morphe.
 
 Standalone patches that can be applied on their own or alongside other patch bundles.
 
-- **Instagram: Whitelist followed accounts.** Long-press the Home tab to pick followed accounts
+- **Instagram: Whitelist followed accounts.** Use the button on your profile page to pick followed accounts
   whose home feed posts and stories are the only ones shown (whitelist) or are hidden (blacklist).
   Derived from [Piko](https://github.com/crimera/piko), see [NOTICE](NOTICE).
 
