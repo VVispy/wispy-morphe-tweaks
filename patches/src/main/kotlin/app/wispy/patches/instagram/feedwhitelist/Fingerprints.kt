@@ -119,6 +119,14 @@ internal object PopulateStoryTrayFingerprint : Fingerprint(
 )
 
 /**
+ * Replaces the home story tray with a response. If that leaves it empty, the old tray is put back.
+ */
+internal object RefreshStoryTrayFingerprint : Fingerprint(
+    returnType = "Z",
+    strings = listOf("ReelStore.populateReelsFromReelTrayResponse"),
+)
+
+/**
  * Handles a story tray response and queues remaining reel IDs for tail-loading.
  */
 internal object ReelTrayResponseReadyFingerprint : Fingerprint(

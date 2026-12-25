@@ -359,6 +359,8 @@ public final class FeedWhitelistPicker {
             rows.add(info("empty", "You don't follow anyone yet", "", null, true));
             return;
         }
+        // The list is kept until Instagram restarts, so accounts followed since are missing from it.
+        if (filter.isEmpty()) rows.add(info("refresh", "Refresh list", "", () -> load(true), true));
         for (FeedWhitelist.Account account : following) {
             if (!matches(account)) continue;
             FeedWhitelist.Account stored = FeedWhitelist.get(account.id);

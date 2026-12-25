@@ -347,6 +347,30 @@ private fun patchStoryTray() {
         )
     }
 
+    // An empty tray makes Instagram put the old one back, and with it stories that are now filtered.
+    val populateStoryTray = PopulateStoryTrayFingerprint.originalMethod
+    RefreshStoryTrayFingerprint.method.apply {
+        val instructions = implementation!!.instructions
+        // The check for an old tray right after the new one was filled.
+        val oldTrayChecks = instructions.indices.filter { index ->
+            index > 0 && instructions[index].opcode == Opcode.INVOKE_VIRTUAL &&
+                instructions[index].getReference<MethodReference>()?.name == "isEmpty" &&
+                instructions[index - 1].getReference<MethodReference>()?.let {
+                    it.definingClass == populateStoryTray.definingClass && it.name == populateStoryTray.name &&
+                        it.parameterTypes == populateStoryTray.parameterTypes
+                } == true
+        }
+        if (oldTrayChecks.isEmpty()) throw PatchException("Could not find where the old story tray is put back")
+        // Insert bottom-up so indices stay valid.
+        oldTrayChecks.asReversed().forEach { index ->
+            val oldTrayRegister = getInstruction<FiveRegisterInstruction>(index).registerC
+            addInstruction(
+                index,
+                "invoke-static { v$oldTrayRegister }, $WHITELIST_CLASS->onStoryTrayFilled(Ljava/util/Collection;)V",
+            )
+        }
+    }
+
     // Filter remaining story tray reel IDs so the tail-load spinner doesn't linger
     // when all remaining stories are filtered out. The IDs are read again for each list they
     // are copied to, so every read is filtered.

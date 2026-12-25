@@ -10,6 +10,22 @@ Standalone patches that can be applied on their own or alongside other patch bun
   whose home feed posts and stories are the only ones shown (whitelist) or are hidden (blacklist).
   Derived from [Piko](https://github.com/crimera/piko), see [NOTICE](NOTICE).
 
+### Using the whitelist
+
+1. Open your Instagram profile and tap **Feed whitelist**.
+2. Choose **Whitelist** or **Blacklist**.
+3. Tap **Feed** or **Story** next to an account to filter its posts or its stories.
+   If someone you just followed is missing, tap **Refresh list**.
+4. Refresh the home page.
+
+Good to know:
+
+- Feed and stories are filtered separately. If no account is selected for one of them, it isn't filtered.
+- In whitelist mode, suggested posts and your own posts are hidden from the home feed too. Your own story stays.
+- When most posts are filtered out, more pages are loaded until the feed has 5 posts, up to 20 pages at a time.
+  Posts can take a few seconds to appear.
+- The selection is shared by all Instagram accounts on the device.
+
 ### How to use these patches
 
 Click the button below, or manually add this repo url to Morphe Manager: https://github.com/VVispy/wispy-morphe-tweaks
