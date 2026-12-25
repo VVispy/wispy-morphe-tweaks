@@ -1,10 +1,10 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "patches": [
     {
       "name": "Whitelist followed accounts",
-      "description": "Adds a menu, opened by long-pressing the Home tab, to pick followed accounts whose home feed posts and stories are the only ones shown, or are hidden.",
+      "description": "Adds a button on your profile page to pick followed accounts whose home feed posts and stories are the only ones shown, or are hidden.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -12,16 +12,14 @@
           "packageName": "com.instagram.android",
           "name": "Instagram",
           "description": null,
-          "apkFileType": "APKM",
+          "apkFileType": null,
           "appIconColor": "#FC483C",
           "signatures": null,
           "formFactor": "MOBILE",
           "targets": [
             {
-              "version": "452.1.0.53.64",
-              "versionCodes": {
-                "ARM64_V8A": 385811006
-              },
+              "version": "458.0.0.58.163",
+              "versionCodes": null,
               "isExperimental": false,
               "minSdk": null,
               "description": null
